@@ -2,6 +2,8 @@ import { useCallback, useRef, useState } from 'react'
 
 const MAX_INTERVALS = 8
 const RESET_GAP_MS = 2000
+/** Taps closer together than this (400 BPM) aren't two beats. */
+const MIN_INTERVAL_MS = 150
 
 export interface GridResult {
   /** BPM derived from the taps. Kept as a float; rounding to a whole number
@@ -39,8 +41,13 @@ export function calculateGrid(tapsMs: number[]): GridResult {
 
   const intervals: number[] = []
   for (let i = 1; i < tapsMs.length; i++) {
-    intervals.push(tapsMs[i] - tapsMs[i - 1])
+    // Taps are clip times, so a pair that straddles the preview's loop point goes
+    // backwards, and a pair on a paused video is identical. Neither is a beat
+    // length, and a zero or negative one would be an endless grid.
+    const interval = tapsMs[i] - tapsMs[i - 1]
+    if (interval >= MIN_INTERVAL_MS) intervals.push(interval)
   }
+  if (intervals.length === 0) throw new Error('No usable tap interval yet')
 
   const bpm = 60000 / median(intervals)
   const beatMs = 60000 / bpm

@@ -77,3 +77,22 @@ export function getFFmpeg(): Promise<FFmpeg> {
   }
   return loadPromise
 }
+
+const resetListeners = new Set<() => void>()
+
+/** Run `cb` whenever the instance is thrown away, and its virtual FS with it. */
+export function onFFmpegReset(cb: () => void): void {
+  resetListeners.add(cb)
+}
+
+/**
+ * Throw the instance away so the next job loads a fresh one. A core that aborted
+ * (bad input, out of memory) fails every exec after it, so one bad file would
+ * otherwise break rendering until the page is reloaded. Call inside runExclusive.
+ */
+export function resetFFmpeg(): void {
+  instance?.terminate()
+  instance = null
+  loadPromise = null
+  for (const cb of resetListeners) cb()
+}

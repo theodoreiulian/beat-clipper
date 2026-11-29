@@ -2,11 +2,14 @@ import { StrictMode, Suspense, lazy } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createHashRouter, RouterProvider } from 'react-router-dom'
 import { App } from './App'
-import { GeneratorPage } from './pages/GeneratorPage'
 import '@fontsource-variable/archivo/wdth.css'
 import '@fontsource/ibm-plex-mono/400.css'
 import '@fontsource/ibm-plex-mono/500.css'
 import './styles.css'
+
+const MyClipsPage = lazy(() =>
+  import('./pages/MyClipsPage').then((m) => ({ default: m.MyClipsPage })),
+)
 
 // Dev-only: the tagging tool never ships in the public build. The dynamic
 // import sits in dead code when import.meta.env.DEV is false, so Rollup
@@ -21,7 +24,16 @@ const router = createHashRouter([
     path: '/',
     element: <App />,
     children: [
-      { index: true, element: <GeneratorPage /> },
+      // App renders the generator itself, so that it survives navigation.
+      { index: true, element: null },
+      {
+        path: 'clips',
+        element: (
+          <Suspense fallback={null}>
+            <MyClipsPage />
+          </Suspense>
+        ),
+      },
       ...(import.meta.env.DEV && TagPage
         ? [
             {

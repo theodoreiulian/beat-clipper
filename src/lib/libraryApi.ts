@@ -2,7 +2,8 @@
 // Library tab talks to these endpoints to persist clips + manifest.json to disk
 // directly, replacing the old IndexedDB/export-manifest loop. Only ever used by
 // the dev-only TagPage, so the absolute /__library path is fine.
-import type { ManifestEntry } from '../types'
+import type { AddProgress, ClipEdit, ClipStore, ManifestEntry } from '../types'
+import { clipsFromEntries } from './manifest'
 
 const API = '/__library/clips'
 
@@ -18,10 +19,7 @@ export async function fetchLibraryEntries(): Promise<ManifestEntry[]> {
  * window). Only the keys passed are written on the server, so a trim save leaves
  * the grid untouched and vice-versa.
  */
-export async function patchClip(
-  id: string,
-  fields: Partial<Pick<ManifestEntry, 'bpm' | 'offset' | 'trimStart' | 'trimEnd'>>,
-): Promise<ManifestEntry> {
+export async function patchClip(id: string, fields: ClipEdit): Promise<ManifestEntry> {
   const res = await fetch(`${API}/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
@@ -67,14 +65,6 @@ export function uploadClip(file: File, onProgress?: (loaded: number) => void): P
   })
 }
 
-export interface UploadProgress {
-  /** Files finished (succeeded or failed). */
-  done: number
-  total: number
-  /** Overall bytes transferred, 0..1, weighted by file size for a smooth bar. */
-  ratio: number
-}
-
 export interface UploadResult {
   uploaded: ManifestEntry[]
   failed: { name: string; error: string }[]
@@ -88,7 +78,7 @@ export interface UploadResult {
 export async function uploadClips(
   files: File[],
   opts: { concurrency?: number } = {},
-  onProgress?: (p: UploadProgress) => void,
+  onProgress?: (p: AddProgress) => void,
 ): Promise<UploadResult> {
   const concurrency = opts.concurrency ?? 3
   const totalBytes = files.reduce((sum, f) => sum + f.size, 0)
@@ -132,4 +122,17 @@ export async function uploadClips(
   emit()
   await Promise.all(Array.from({ length: Math.min(concurrency, files.length) }, worker))
   return { uploaded, failed }
+}
+
+/** The committed library, as the tagging studio's clip store. */
+export const diskClipStore: ClipStore = {
+  list: async () => clipsFromEntries(await fetchLibraryEntries()),
+  add: async (files, onProgress) => {
+    const { uploaded, failed } = await uploadClips(files, { concurrency: 3 }, onProgress)
+    return { addedIds: uploaded.map((e) => e.id), failed }
+  },
+  patch: async (id, fields) => {
+    await patchClip(id, fields)
+  },
+  remove: deleteClipById,
 }

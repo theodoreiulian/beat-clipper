@@ -46,11 +46,17 @@ owner can write clips to disk — see Architecture. It never ships in the static
 
 ## Architecture
 
-**Two surfaces, hash-routed** (`src/main.tsx`, `createHashRouter`):
+**Three surfaces, hash-routed** (`src/main.tsx`, `createHashRouter`):
 - `/` → `GeneratorPage`, the visitor flow: drop a beat, detect BPM, audition it and pick the bar it starts on, pick length, render, preview/download.
+- `/#/clips` → `MyClipsPage`, where a visitor adds and BPM-tags their own clips, kept in their browser only.
 - `/#/tag` → `TagPage`, the **dev-only** owner flow for building the clip library: drop clips (written straight to `public/clips/`), tap each clip's BPM, save/delete — the manifest updates on disk automatically.
 
 Hash routing is deliberate: deep links work on any static host with no rewrite rules.
+
+`GeneratorPage` is rendered by `App` itself, hidden rather than unmounted on the other
+routes, so going to add a clip doesn't discard the dropped beat or the edit in progress.
+It re-reads both clip sources whenever it becomes `active`, and pauses its own media when
+it stops being so.
 
 **The clip library is the central data model.** A `Clip` (`src/types.ts`) is a committed
 video file in `public/clips/` described by `public/clips/manifest.json` (a `ManifestEntry[]`).
@@ -59,8 +65,27 @@ video file in `public/clips/` described by `public/clips/manifest.json` (a `Mani
 render. `manifest.json` + the files in `public/clips/` are the single source of truth that
 every visitor sees.
 
-**The Library tab writes to disk directly (dev-only).** The whole tagging surface (the
-`/#/tag` route, the nav link, even its code chunk) is gated behind `import.meta.env.DEV`
+**Visitors' own clips** (`src/lib/userClips.ts`, `source: 'user'`) live in IndexedDB, in that
+browser only: metadata and footage in separate stores, so saving a tag doesn't rewrite the
+video. Each clip gets one object URL for the life of the page, because the poster, duration
+and cut caches are all keyed by URL. It is never revoked, not even on delete, since an open
+cut list may still play it. Footage is stored as a Blob, or as raw bytes where the browser
+can't store Blobs (Safari private windows; see `canStoreBlobs`). The generator's Clips switch picks mine / library / both and
+hands `planRender` that pool; nothing downstream knows where a clip came from.
+
+Every visitor file goes through `prepareClip` (`src/lib/importClip.ts`) first. It decodes one
+frame to prove the core can read the file, then keeps it as is only if it's 8-bit H.264, at
+most 1080×1920 and 30MB, and playable in this browser; anything else is re-encoded once at
+import. This isn't a nicety: 4K footage exhausts the core's 2GB heap (an export holds one
+decoder open per cut), and formats readable by only one of browser and core fail
+mid-render. AV1 is rejected (the core has no software decoder) and clips cap at 60s. A
+file that makes ffmpeg fail is followed by `resetFFmpeg()`, which also drops the cut cache.
+
+The tagging UI is one component, `ClipStudio`, over a `ClipStore` (`src/types.ts`):
+`diskClipStore` for the owner, `userClipStore` for visitors. Don't fork it.
+
+**The Library tab writes to disk directly (dev-only).** The owner's tagging
+surface (the `/#/tag` route, the nav link, `TagPage` and `libraryApi`) is gated behind `import.meta.env.DEV`
 and never ships in the static build. In dev, dropping clips into the Library tab uploads
 them straight into `public/clips/` and updates `manifest.json` on disk — no manual copy,
 no export/replace step. This is done by a **Vite dev-server plugin**
@@ -72,8 +97,8 @@ in-process mutex and are atomic (temp file → rename). The browser-side wrapper
 `src/lib/libraryApi.ts`; uploads stream via XHR through a concurrency-limited queue, and
 the strip lazy-loads thumbnails (`src/components/ClipThumb.tsx`), so a 50-clip dump doesn't
 freeze the tab. `vite.config.ts` sets `server.watch.ignored` for `public/clips/**` so these
-writes never trigger a full-page reload. There is no IndexedDB or in-browser clip store
-anymore. `exportManifest` remains only as an optional manual backup download.
+writes never trigger a full-page reload. The owner's library never
+touches IndexedDB. `exportManifest` remains only as an optional manual backup download.
 
 **The rendering pipeline** (`src/lib/render.ts`) is the core of the app. It is split in
 two halves so the cut list can be inspected and edited between them: `planRender` decides
