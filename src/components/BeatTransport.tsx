@@ -150,7 +150,12 @@ export function BeatTransport({
         band is the {formatClock(Math.max(0, stopAt - startAt))} the video will use.
       </p>
 
-      <audio ref={audioRef} src={url ?? undefined} preload="metadata" />
+      <audio
+        ref={audioRef}
+        src={url ?? undefined}
+        preload="metadata"
+        onPause={() => setPlaying(false)}
+      />
     </>
   )
 }

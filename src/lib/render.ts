@@ -5,6 +5,7 @@ import {
   setProgressHandler,
   clearFFmpegLog,
   getFFmpegLog,
+  onFFmpegReset,
   runExclusive,
 } from './ffmpeg'
 
@@ -603,7 +604,10 @@ export async function planRender(
 
   // Only a render that starts before the first beat has a lead-in to cover. Start
   // on any bar line and the music is already going, so there is no filler at all.
-  const introLen = Math.max(0, onset - audioStart)
+  // A lead-in under half a frame (an mp3's encoder delay, say) would frame-align to
+  // an empty cut, and an empty file can't be concatenated.
+  const leadIn = Math.max(0, onset - audioStart)
+  const introLen = Math.round(leadIn * OUT_FPS) > 0 ? leadIn : 0
 
   const segments = buildSequence(playable, durations, beatBpm, Math.max(0, outLen - introLen))
 
@@ -821,6 +825,12 @@ let cutSeq = 0
 /** Beat encoded to AAC once, so every rebuild can copy it rather than re-encode.
  *  Keyed by the exact window it covers, so moving the start point re-encodes it. */
 let previewAudio: { file: File; outLen: number; start: number; name: string } | null = null
+
+// The cached encodes live in the instance's virtual FS and die with it.
+onFFmpegReset(() => {
+  cutCache.clear()
+  previewAudio = null
+})
 
 type FFmpegInstance = Awaited<ReturnType<typeof getFFmpeg>>
 

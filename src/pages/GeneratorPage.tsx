@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import type { Clip, OutputLength } from '../types'
 import { loadLibrary } from '../lib/manifest'
+import { loadUserClips, subscribeUserClips } from '../lib/userClips'
 import { detectBeat, extractPeaks, type WavePeaks } from '../lib/bpm'
 import {
   outputWindow,
@@ -21,6 +22,20 @@ type Phase = 'idle' | 'detecting' | 'ready' | 'rendering' | 'done' | 'error'
 
 /** Matches PREVIEW_W/PREVIEW_H in render.ts; shown so the size isn't a surprise. */
 const PREVIEW_LABEL = '540 × 720'
+
+/** Which clips an edit is cut from. */
+type Footage = 'mine' | 'library' | 'both'
+
+const FOOTAGE_KEY = 'beatclipper:footage'
+
+function savedFootage(): Footage | null {
+  try {
+    const v = localStorage.getItem(FOOTAGE_KEY)
+    return v === 'mine' || v === 'library' || v === 'both' ? v : null
+  } catch {
+    return null
+  }
+}
 
 /** Everything the editor needs about the render that produced the current cut list. */
 interface EditState {
@@ -69,8 +84,15 @@ function RollingValue({ value }: { value: string }) {
   )
 }
 
-export function GeneratorPage() {
-  const [clips, setClips] = useState<Clip[]>([])
+export function GeneratorPage({ active }: { active: boolean }) {
+  const rootRef = useRef<HTMLDivElement>(null)
+  const [library, setLibrary] = useState<Clip[]>([])
+  // Every clip the visitor has added, including ones still waiting for a BPM.
+  const [userClips, setUserClips] = useState<Clip[]>([])
+  const [loaded, setLoaded] = useState(false)
+  // null until they choose: having tagged clips of your own is reason enough to
+  // default to them.
+  const [footagePref, setFootagePref] = useState<Footage | null>(savedFootage)
   const [beat, setBeat] = useState<File | null>(null)
   // Only the drawable summary is kept; the decoded AudioBuffer (tens of MB for a
   // full track) is released as soon as detection is done.
@@ -96,9 +118,57 @@ export function GeneratorPage() {
   const [exportUrl, setExportUrl] = useState<string | null>(null)
   const [exporting, setExporting] = useState(false)
 
+  // Re-read on every return to this page: it stays mounted while clips are being
+  // tagged on the others.
   useEffect(() => {
-    loadLibrary({ includeUntagged: false }).then(setClips)
-  }, [])
+    if (!active) return
+    let cancelled = false
+    // A browser that blocks storage just has no clips of its own.
+    const readUserClips = () =>
+      loadUserClips()
+        .catch(() => [])
+        .then((clips) => {
+          if (!cancelled) setUserClips(clips)
+        })
+    const readLibrary = loadLibrary({ includeUntagged: false }).then((clips) => {
+      if (!cancelled) setLibrary(clips)
+    })
+    Promise.all([readLibrary, readUserClips()]).then(() => {
+      if (!cancelled) setLoaded(true)
+    })
+    const unsubscribe = subscribeUserClips(() => void readUserClips())
+    return () => {
+      cancelled = true
+      unsubscribe()
+    }
+  }, [active])
+
+  // Hidden is not unmounted: without this the beat or the preview plays on
+  // underneath whatever page was navigated to.
+  useLayoutEffect(() => {
+    if (active) return
+    rootRef.current
+      ?.querySelectorAll<HTMLMediaElement>('audio, video')
+      .forEach((media) => media.pause())
+  }, [active])
+
+  const mine = useMemo(() => userClips.filter((c) => c.bpm != null), [userClips])
+  const untagged = userClips.length - mine.length
+  const footage: Footage =
+    mine.length === 0 ? 'library' : library.length === 0 ? 'mine' : footagePref ?? 'mine'
+  const clips = useMemo(
+    () => (footage === 'mine' ? mine : footage === 'library' ? library : [...mine, ...library]),
+    [footage, mine, library],
+  )
+
+  function chooseFootage(next: Footage) {
+    setFootagePref(next)
+    try {
+      localStorage.setItem(FOOTAGE_KEY, next)
+    } catch {
+      // ignore: the choice just isn't remembered next visit
+    }
+  }
 
   // Blob URLs would otherwise be held for the life of the tab, and an editing
   // session produces one preview per edit.
@@ -275,7 +345,7 @@ export function GeneratorPage() {
   const beatReady = beat != null && bpm != null && phase !== 'detecting'
 
   return (
-    <div className="page">
+    <div className="page" ref={rootRef}>
       <header className="page__head reveal">
         <div>
           <h1 className="page__title">Beatclipper</h1>
@@ -286,17 +356,20 @@ export function GeneratorPage() {
         </div>
       </header>
 
-      {!hasClips && (
+      {loaded && !hasClips && (
         <div className="notice reveal" style={{ marginBottom: 28 }}>
           <span className="lamp lamp--rec" />
-          {import.meta.env.DEV ? (
-            <span>
-              No tagged clips in the library yet. The generator needs footage, so add and tag
-              clips in <Link to="/tag">02 / Library</Link> first.
-            </span>
-          ) : (
-            <span>No clips in the library yet. Check back soon.</span>
-          )}
+          <span>
+            There are no tagged clips to cut from yet. Add and tag some in{' '}
+            <Link to="/clips">My clips</Link>
+            {import.meta.env.DEV && (
+              <>
+                {' '}
+                or the <Link to="/tag">Library</Link>
+              </>
+            )}{' '}
+            first.
+          </span>
         </div>
       )}
 
@@ -431,6 +504,31 @@ export function GeneratorPage() {
                 </div>
               </div>
 
+              {mine.length > 0 && library.length > 0 && (
+                <div className="field">
+                  <span className="microlabel">Clips</span>
+                  <div className="switch">
+                    {(
+                      [
+                        ['mine', `Mine ${mine.length}`],
+                        ['library', `Library ${library.length}`],
+                        ['both', 'Both'],
+                      ] as [Footage, string][]
+                    ).map(([opt, label]) => (
+                      <button
+                        key={opt}
+                        type="button"
+                        className={`switch__opt${footage === opt ? ' switch__opt--active' : ''}`}
+                        aria-pressed={footage === opt}
+                        onClick={() => chooseFootage(opt)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <button
                 type="button"
                 className="ctl ctl--primary ctl--lg"
@@ -440,6 +538,22 @@ export function GeneratorPage() {
                 {phase === 'rendering' ? 'Rendering' : 'Generate'}
               </button>
             </div>
+
+            <p className="output__hint">
+              {untagged > 0 ? (
+                <>
+                  {untagged} of your clips {untagged === 1 ? 'needs' : 'need'} a BPM before{' '}
+                  {untagged === 1 ? 'it' : 'they'} can be used.{' '}
+                  <Link to="/clips">Tag {untagged === 1 ? 'it' : 'them'}</Link>
+                </>
+              ) : userClips.length > 0 ? (
+                <Link to="/clips">Manage your clips</Link>
+              ) : (
+                <>
+                  Want your own footage in the edit? <Link to="/clips">Add your clips</Link>
+                </>
+              )}
+            </p>
 
             {phase === 'rendering' && (
               <div className="meter">

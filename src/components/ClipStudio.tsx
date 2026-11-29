@@ -1,24 +1,47 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { Clip } from '../types'
-import { clipsFromEntries, exportManifest } from '../lib/manifest'
-import {
-  fetchLibraryEntries,
-  patchClip,
-  deleteClipById,
-  uploadClips,
-  type UploadProgress,
-} from '../lib/libraryApi'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import type { AddProgress, Clip, ClipStore } from '../types'
 import { calculateGrid, shiftGrid, nudgeBpm, gridBeatTimes, type GridResult } from '../lib/tapTempo'
 import { primeMetronome, playClick } from '../lib/metronome'
-import { DropZone } from '../components/DropZone'
-import { ClipThumb } from '../components/ClipThumb'
-import { TrimBar, type TrimRange } from '../components/TrimBar'
+import { DropZone } from './DropZone'
+import { ClipThumb } from './ClipThumb'
+import { TrimBar, type TrimRange } from './TrimBar'
 
-export function TagPage() {
+interface ClipStudioProps {
+  store: ClipStore
+  title: string
+  intro: ReactNode
+  /** Buttons for the page header. */
+  actions?: ReactNode
+  /** Hint under the empty drop zone. */
+  dropHint: string
+  /** What the progress bar calls adding files, e.g. "Uploading". */
+  addLabel: string
+  /** Ask twice before deleting. For stores where a delete can't be undone. */
+  confirmDelete?: boolean
+  /** Shown once every clip is tagged. */
+  completeAction?: ReactNode
+}
+
+/**
+ * Add clips, tap each one's BPM, set its beat grid and usable portion. The same
+ * studio serves the owner's on-disk library (TagPage) and a visitor's own clips
+ * (MyClipsPage); only the store behind it differs.
+ */
+export function ClipStudio({
+  store,
+  title,
+  intro,
+  actions,
+  dropHint,
+  addLabel,
+  confirmDelete = false,
+  completeAction,
+}: ClipStudioProps) {
   const [clips, setClips] = useState<Clip[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [upload, setUpload] = useState<UploadProgress | null>(null)
+  const [upload, setUpload] = useState<AddProgress | null>(null)
+  const [confirming, setConfirming] = useState(false)
   // Default to hiding already-tagged clips so a fresh dump is the only thing in
   // front of you: you tag what you just added and never re-tap saved clips.
   const [untaggedOnly, setUntaggedOnly] = useState(true)
@@ -54,18 +77,18 @@ export function TagPage() {
   const refresh = useCallback(async () => {
     setLoading(true)
     try {
-      setClips(clipsFromEntries(await fetchLibraryEntries()))
-      setError(null)
+      setClips(await store.list())
     } catch (e) {
       setError(String((e as Error)?.message ?? e))
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [store])
 
   useEffect(() => {
     refresh()
-  }, [refresh])
+    return store.subscribe?.(() => void refresh())
+  }, [refresh, store])
 
   const untaggedCount = useMemo(() => clips.filter((c) => c.bpm == null).length, [clips])
 
@@ -92,6 +115,7 @@ export function TagPage() {
   // place — which produces a new clip object with the same id — doesn't wipe the
   // grid/duration and force the video to reload.
   useEffect(() => {
+    setConfirming(false)
     if (currentClip) {
       setTaps([])
       // Show the saved grid (if any) so an already-tagged clip can be reviewed
@@ -150,11 +174,15 @@ export function TagPage() {
     [visible, currentIndex],
   )
 
+  // What the operator is in the middle of, readable from a long-running add.
+  const workRef = useRef<{ id: string | null; taps: number }>({ id: null, taps: 0 })
+  workRef.current = { id: selectedId, taps: taps.length }
+
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (e.key === ' ' && document.activeElement?.tagName !== 'INPUT') {
         e.preventDefault()
-        handleTap()
+        if (!e.repeat) handleTap()
       } else if (e.key === 'ArrowLeft') {
         selectOffset(-1)
       } else if (e.key === 'ArrowRight') {
@@ -167,7 +195,14 @@ export function TagPage() {
 
   const handleTap = useCallback(() => {
     primeMetronome() // this tap is a user gesture, so it can unlock the metronome audio
-    const now = videoRef.current ? videoRef.current.currentTime * 1000 : performance.now()
+    const v = videoRef.current
+    // Taps are measured in clip time, so they mean nothing while it's paused
+    // (autoplay can be refused, e.g. on a phone in low-power mode).
+    if (v?.paused) {
+      v.play().catch(() => {})
+      return
+    }
+    const now = v ? v.currentTime * 1000 : performance.now()
     setTaps((prev) => {
       const newTaps = [...prev, now]
       if (newTaps.length >= 2) {
@@ -209,12 +244,12 @@ export function TagPage() {
       const trimEnd = next.end < duration - 0.01 ? next.end : null
       setClips((prev) => prev.map((c) => (c.id === clipId ? { ...c, trimStart, trimEnd } : c)))
       try {
-        await patchClip(clipId, { trimStart, trimEnd })
+        await store.patch(clipId, { trimStart, trimEnd })
       } catch (e) {
         setError(String((e as Error)?.message ?? e))
       }
     },
-    [],
+    [store],
   )
 
   const handleTrimCommit = useCallback(
@@ -247,71 +282,88 @@ export function TagPage() {
   const hasGrid = grid != null
 
   async function handleSave() {
-    if (!currentClip || !hasGrid) return
+    if (!currentClip || !grid) return
     // Where to land after saving: the next clip still in the queue.
     const nextId = visible[currentIndex + 1]?.id ?? null
-    await patchClip(currentClip.id, { bpm: grid.bpm, offset: grid.offset })
+    try {
+      await store.patch(currentClip.id, { bpm: grid.bpm, offset: grid.offset })
+      setError(null)
+    } catch (e) {
+      setError(String((e as Error)?.message ?? e))
+      return
+    }
     await refresh()
     if (nextId) setSelectedId(nextId)
   }
 
   async function handleDelete() {
     if (!currentClip) return
+    if (confirmDelete && !confirming) {
+      setConfirming(true)
+      return
+    }
+    setConfirming(false)
     const nextId = visible[currentIndex + 1]?.id ?? visible[currentIndex - 1]?.id ?? null
-    await deleteClipById(currentClip.id)
+    try {
+      await store.remove(currentClip.id)
+      setError(null)
+    } catch (e) {
+      setError(String((e as Error)?.message ?? e))
+      return
+    }
     await refresh()
     if (nextId) setSelectedId(nextId)
   }
 
   async function handleAdd(files: File[]) {
-    if (files.length === 0) return
+    if (files.length === 0 || upload) return
+    const before = workRef.current.id
     setError(null)
     setUpload({ done: 0, total: files.length, ratio: 0 })
-    const { uploaded, failed } = await uploadClips(files, { concurrency: 3 }, setUpload)
-    setUpload(null)
-    if (failed.length) {
-      setError(`${failed.length} file(s) failed to upload: ${failed.map((f) => f.name).join(', ')}`)
-    }
-    await refresh()
-    // Focus the freshly added clips: show untagged and jump to the first upload.
+    // Show untagged clips so the freshly added ones are what's in front of you.
     setUntaggedOnly(true)
-    if (uploaded[0]) setSelectedId(uploaded[0].id)
+    try {
+      const { addedIds, failed } = await store.add(files, setUpload)
+      await refresh()
+      if (failed.length) {
+        setError(
+          `${failed.length} file(s) couldn't be added. ` +
+            failed.map((f) => `${f.name}: ${f.error}`).join(' '),
+        )
+      }
+      // Jump to the first one, unless tagging has already got going in the
+      // meantime: adding can take a while, and a jump would wipe the taps.
+      const { id, taps: tapped } = workRef.current
+      if (addedIds[0] && id === before && tapped === 0) setSelectedId(addedIds[0])
+    } catch (e) {
+      setError(String((e as Error)?.message ?? e))
+    } finally {
+      setUpload(null)
+    }
   }
 
   return (
     <div className="page">
       <header className="page__head reveal">
         <div>
-          <h1 className="page__title">Clip library</h1>
-          <p className="page__sub">
-            Drop clips to add them straight into the library. Tap each clip's dance tempo on the
-            pad (or press Space), then save its grid — it's written to the manifest on disk
-            automatically. Arrow keys move between clips.
-          </p>
+          <h1 className="page__title">{title}</h1>
+          <p className="page__sub">{intro}</p>
         </div>
-        <div className="page__head-actions">
-          <button
-            type="button"
-            className="ctl ctl--primary"
-            onClick={() => exportManifest()}
-            title="Download a copy of manifest.json (optional backup)"
-          >
-            Backup manifest
-          </button>
-        </div>
+        {actions && <div className="page__head-actions">{actions}</div>}
       </header>
 
       {error && (
-        <p className="microlabel" style={{ color: 'var(--signal, #e66)' }}>
-          {error}
-        </p>
+        <div className="notice notice--error" role="alert" style={{ marginBottom: 20 }}>
+          <span className="lamp lamp--rec" />
+          <span>{error}</span>
+        </div>
       )}
 
       {upload && (
         <div className="uploadbar reveal">
           <div className="uploadbar__row">
             <span className="microlabel">
-              Uploading {upload.done} / {upload.total}
+              {addLabel} {Math.min(upload.done + 1, upload.total)} / {upload.total}
             </span>
             <span className="microlabel">{Math.round(upload.ratio * 100)}%</span>
           </div>
@@ -327,7 +379,7 @@ export function TagPage() {
         <DropZone accept="video/*" multiple onFiles={handleAdd}>
           <div className="drop__inner">
             <span className="drop__title">Drop dance clips</span>
-            <span className="drop__hint">video files, ideally under 10s each</span>
+            <span className="drop__hint">{dropHint}</span>
           </div>
         </DropZone>
       ) : currentClip ? (
@@ -459,10 +511,10 @@ export function TagPage() {
                     disabled={!hasGrid}
                     onClick={handleSave}
                   >
-                    Save grid
+                    Save BPM
                   </button>
                   <button type="button" className="ctl ctl--rec" onClick={handleDelete}>
-                    Delete
+                    {confirming ? 'Delete for good?' : 'Delete'}
                   </button>
                 </div>
               </div>
@@ -538,9 +590,10 @@ export function TagPage() {
           <h2>{untaggedOnly ? 'Everything is tagged' : 'No clips'}</h2>
           <p>
             {untaggedOnly
-              ? 'Drop more clips below to add to the library, or show all to review saved grids.'
+              ? 'Drop more clips below, or turn off “Untagged only” to review saved ones.'
               : 'Drop clips below to start building the library.'}
           </p>
+          {completeAction && <div className="complete__action">{completeAction}</div>}
         </div>
       )}
 

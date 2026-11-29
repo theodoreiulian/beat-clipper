@@ -112,7 +112,7 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0 clamp(12px, 2.5vw, 26px);
+  padding: 16px clamp(12px, 2.5vw, 26px);
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.14em;
@@ -755,6 +755,19 @@ body {
   flex-wrap: wrap;
 }
 
+.output__hint {
+  margin: 16px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--ink-dim);
+}
+
+.output__hint a {
+  color: var(--signal);
+  text-decoration: none;
+  border-bottom: 1px solid var(--signal-dim);
+}
+
 .meter {
   display: flex;
   align-items: center;
@@ -943,6 +956,8 @@ body {
   appearance: none;
   width: 100%;
   aspect-ratio: 2.6 / 1;
+  /* no double-tap zoom: this is tapped in rhythm on phones */
+  touch-action: manipulation;
   border: 1px solid var(--line-strong);
   border-radius: 2px;
   background: var(--surface-2);
@@ -1056,6 +1071,7 @@ body {
 
 .trim__head {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
   gap: 16px;
@@ -1148,6 +1164,7 @@ body {
 
 .trim__actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin-top: 10px;
@@ -1193,6 +1210,7 @@ body {
 
 .strip__head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
@@ -1287,6 +1305,10 @@ body {
   margin: 0;
   color: var(--ink-dim);
   font-size: 14px;
+}
+
+.complete__action {
+  margin-top: 24px;
 }
 
 /* ---- sequence editor -------------------------------------------------------------- */
@@ -1580,6 +1602,11 @@ body {
 
   .bar__link .lamp {
     display: none;
+  }
+
+  /* the nav's height came from the brand it no longer carries */
+  .bar__link {
+    padding-block: 14px;
   }
 }
 

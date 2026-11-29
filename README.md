@@ -12,28 +12,34 @@ server, no uploads. The app builds to a static `dist/` you can host anywhere.
 
 Built with React, TypeScript, and Vite.
 
-## Two surfaces
+## Three surfaces
 
-- **Generator** (`/`): drop a beat, pick a length (15s / 30s / Full, capped at 60s),
-  Generate, preview, download.
-- **Tagging tool** (`/#/tag`): the owner's workflow for building the clip library:
-  drop dance clips, tap each clip's BPM, delete the ones you don't want, then
-  **Export manifest**.
+- **Generate** (`/`): drop a beat, pick a length (30s / 1min / Full, capped at 60s), choose
+  whose clips to cut from, Generate, edit, download.
+- **My clips** (`/#/clips`): add your own dance clips and tap each one's BPM. They are kept
+  in your browser and never uploaded.
+- **Library** (`/#/tag`, dev server only): the owner's workflow for building the clip
+  library that ships with the site.
 
-## Building the clip library
+## Using your own clips
 
-1. Open the tagging tool and drop in dance clips (ideally < 10s each).
-2. For each clip, tap the **Tap** button on every beat the dancer hits (or focus it and
-   press Space). Adjust the number if needed and **Save BPM**.
-3. Delete any clips you don't like.
-4. Click **Export manifest** to download `manifest.json`.
-5. Commit the clip video files into `public/clips/` and replace
-   `public/clips/manifest.json` with the exported file (each entry's `file` must match a
-   video filename in that folder). For user clips added through the browser, save the
-   corresponding video as `<id>.mp4` in `public/clips/`.
+1. Open **My clips** and drop in videos (up to 60s each, ideally around 10s). Phone footage
+   that is too large, or in a format browsers disagree about (4K, HEVC), is converted to
+   H.264 on the spot, which can take a while. AV1 isn't supported.
+2. Tap the **Tap** pad (or press Space) on every beat the dancer hits, nudge the grid if
+   needed, and **Save BPM**. Optionally trim the usable portion.
+3. Back in **Generate**, the **Clips** switch cuts from your clips, the library, or both.
 
-The committed `public/clips/` + `manifest.json` is the shared library every visitor's
-generator uses. (Browser-side edits live in IndexedDB and are local to that browser.)
+Clips are stored in IndexedDB, so they are tied to that browser: clearing site data deletes
+them, and private windows may refuse to store them.
+
+## Building the shared library
+
+1. Run `npm run dev`, open **Library**, and drop in dance clips. They are written straight
+   into `public/clips/`.
+2. Tap and save each clip's BPM; `manifest.json` is updated on disk automatically. Deleted
+   clips move to `public/clips/_trash/`.
+3. Commit `public/clips/`. Together with `manifest.json` it is what every visitor sees.
 
 ## Develop
 
